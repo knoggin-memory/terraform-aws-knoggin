@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: Apache-2.0
+# Moves the module to a Knoggin release, run by hand with the Knoggin version. It reads
+# the image's digest from GHCR and verifies the image's build attestation, then opens one
+# pull request that writes the next module version, the Knoggin version and the digest
+# into the README's version table (scripts/bump.sh). When the Knoggin MAJOR.MINOR differs
+# from the module's, the commit carries a Release-As footer, so the next release is
+# MAJOR.MINOR.0. If the verification fails, the run fails and opens nothing.
+name: knoggin-bump
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The Knoggin version, X.Y.Z
+        required: true
+        type: string
+
+permissions: {}
+
+# bash -eo pipefail: a failing command anywhere in a pipe fails the step.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: knoggin-bump
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  # Holds no secret and writes nothing.
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - name: Check the version
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be X.Y.Z, not $VERSION"
+            exit 1
+          fi
+      - name: Install gh
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/gh.tar.gz" https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_amd64.tar.gz
+          echo "79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f  $RUNNER_TEMP/gh.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gh.tar.gz" -C "$RUNNER_TEMP" gh_2.105.0_linux_amd64/bin/gh
+          mv "$RUNNER_TEMP/gh_2.105.0_linux_amd64/bin/gh" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # The digest is the SHA-256 of the manifest bytes the registry returns for the tag,
+      # so it does not rest on what the registry says the digest is.
+      - name: Read the image digest
+        id: image
+        run: |
+          repo=knoggin-memory/knoggin
+          token=$(curl -fsSL "https://ghcr.io/token?scope=repository:$repo:pull" | jq -r .token)
+          curl -fsSL -o "$RUNNER_TEMP/image.json" -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/$repo/manifests/$VERSION"
+          digest=sha256:$(sha256sum "$RUNNER_TEMP/image.json" | cut -d' ' -f1)
+          echo "image: ghcr.io/$repo:$VERSION is $digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      # The identity the Knoggin README gives: the release workflow on main.
+      - name: Verify the image's build attestation
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify "oci://ghcr.io/knoggin-memory/knoggin@$DIGEST" --repo knoggin-memory/knoggin \
+            --cert-identity https://github.com/knoggin-memory/knoggin/.github/workflows/release.yml@refs/heads/main
+
+  pull-request:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The release App's two secrets live in this environment, which deploys from main only.
+    environment: release-please
+    permissions:
+      contents: read
+    env:
+      DIGEST: ${{ needs.verify.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: bump
+        run: scripts/bump.sh "$VERSION" "$DIGEST" >> "$GITHUB_OUTPUT"
+      # A token of the release App, not the workflow's own: a pull request the workflow
+      # token opened would start no CI.
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # The body ends in the Release-As footer too, so it reaches main however the pull
+      # request is squashed. The App token reaches git only through a credential helper
+      # that prints it from the environment.
+      - name: Commit, push and open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          MODULE: ${{ steps.bump.outputs.module }}
+          RELEASE_AS: ${{ steps.bump.outputs.release_as }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          branch="knoggin-bump/$VERSION"
+          title="feat: install Knoggin $VERSION"
+          body="$RUNNER_TEMP/body.md"
+          cat > "$body" <<EOF
+          Module $MODULE is made for Knoggin $VERSION, whose image \`ghcr.io/knoggin-memory/knoggin@$DIGEST\` has a build attestation [this run]($RUN_URL) verified. This writes its row in the README's version table.
+          EOF
+          if [ -n "$RELEASE_AS" ]; then
+            printf '\nRelease-As: %s\n' "$RELEASE_AS" >> "$body"
+          fi
+          git switch -c "$branch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          { echo "$title"; echo; cat "$body"; } | git commit --all --signoff --file -
+          # shellcheck disable=SC2016 # the helper's shell expands $1 and $GH_TOKEN
+          git -c credential.helper= \
+            -c credential.helper='!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$GH_TOKEN"; fi; }; f' \
+            push "https://github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$branch"
+          gh pr create --base main --head "$branch" --title "$title" --body-file "$body"

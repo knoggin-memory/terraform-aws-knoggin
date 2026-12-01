@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+.terraform/
+*.tfstate
+*.tfstate.*
+# Written by scripts/test.sh for a run and removed after it. No lock file is kept:
+# Terraform and OpenTofu record different registry hosts.
+versions_override.tf
+.terraform.lock.hcl
+# Tools and the provider cache that scripts install outside CI.
+.tools/

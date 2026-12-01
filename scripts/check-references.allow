@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# Real terms that look like planning IDs, one per line, matched as whole words.
+EC2
+S3

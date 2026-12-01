@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: Apache-2.0
+# release-please keeps a release pull request open with CHANGELOG.md and the next
+# version; merging it makes the GitHub release and the tag vX.Y.Z. Every release moves
+# PATCH only. MAJOR.MINOR follow Knoggin and move only through the Release-As footer
+# that the knoggin-bump workflow writes.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# bash -eo pipefail: a failing command anywhere in a pipe fails the step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release-please:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The release App's two secrets live in this environment, which deploys from main only.
+    environment: release-please
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    # Everything that writes uses the App token; the workflow token only reads.
+    permissions:
+      contents: read
+    steps:
+      # A token of the release App, not the workflow's own: a pull request the workflow
+      # token opened, or a branch it pushed, would start no CI, so the release pull
+      # request would never get ci-ok.
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      # release-please starts CHANGELOG.md with its own header and, until the file holds a
+      # release, writes it over the licence line. The steps below put that line back on
+      # top, on the release pull request's branch, where the reference scan looks for it.
+      # Once the file holds a release, release-please keeps whatever is above it.
+      - id: pr
+        if: steps.release.outputs.pr
+        env:
+          PR: ${{ steps.release.outputs.pr }}
+        run: echo "branch=$(jq -r .headBranchName <<<"$PR")" >> "$GITHUB_OUTPUT"
+      - if: steps.release.outputs.pr
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.pr.outputs.branch }}
+          persist-credentials: false
+      - if: steps.release.outputs.pr
+        id: licence
+        name: Keep the licence line on top of CHANGELOG.md
+        run: |
+          line='<!-- SPDX-License-Identifier: Apache-2.0 -->'
+          if head -n 3 CHANGELOG.md | grep -qxF "$line"; then exit 0; fi
+          { echo "$line"; grep -vxF "$line" CHANGELOG.md; } > "$RUNNER_TEMP/CHANGELOG.md"
+          mv "$RUNNER_TEMP/CHANGELOG.md" CHANGELOG.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --signoff --message "chore: keep the licence line on top of the changelog" -- CHANGELOG.md
+          echo "committed=true" >> "$GITHUB_OUTPUT"
+      # The App token reaches git only through a credential helper that prints it from the
+      # environment: it is in no command line, no URL and no file.
+      - if: steps.licence.outputs.committed == 'true'
+        name: Push to the release pull request's branch
+        env:
+          BRANCH: ${{ steps.pr.outputs.branch }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          # shellcheck disable=SC2016 # the helper's shell expands $1 and $GH_TOKEN
+          git -c credential.helper= \
+            -c credential.helper='!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$GH_TOKEN"; fi; }; f' \
+            push "https://github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"

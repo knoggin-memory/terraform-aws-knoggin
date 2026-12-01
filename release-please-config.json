@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/v17.6.0/schemas/config.json",
+  "release-type": "simple",
+  "versioning": "always-bump-patch",
+  "include-component-in-tag": false,
+  "include-v-in-tag": true,
+  "signoff": "knoggin-release[bot] <362108219+knoggin-release[bot]@users.noreply.github.com>",
+  "packages": {
+    ".": {
+      "package-name": "terraform-aws-knoggin",
+      "initial-version": "0.1.0",
+      "changelog-path": "CHANGELOG.md"
+    }
+  }
+}

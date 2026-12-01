@@ -32,3 +32,7 @@ allowed_emails = ["you@example.com"]
 # once to put it back. Use 1, not 0, to shorten it:
 # undelete_days = 3
 
+# Router settings the module has no variable for, as KNOGGIN_* environment variables.
+# A name the module sets itself is refused. Never put a secret here. If you run a
+# changed version of Knoggin, say where its source is:
+# router_env = { KNOGGIN_SOURCE_URL = "https://github.com/you/knoggin" }

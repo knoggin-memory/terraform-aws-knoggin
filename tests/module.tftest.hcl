@@ -1352,3 +1352,93 @@ run "workos_secret_off" {
     error_message = "With the WorkOS key off, the router task has no such secret."
   }
 }
+
+run "router_env_reaches_the_router" {
+  variables {
+    router_env = {
+      KNOGGIN_SOURCE_URL                    = "https://example.com/knoggin-fork"
+      KNOGGIN_LIMITS__UPLOAD_BYTES_PER_HOUR = "1073741824"
+    }
+  }
+  assert {
+    condition = { for e in jsondecode(aws_ecs_task_definition.router.container_definitions)[0].environment : e.name => e.value if contains([
+      "KNOGGIN_SOURCE_URL", "KNOGGIN_LIMITS__UPLOAD_BYTES_PER_HOUR", "KNOGGIN_STORAGE__BUCKET", "KNOGGIN_AUTH__ISSUER",
+      ], e.name) } == {
+      KNOGGIN_SOURCE_URL                    = "https://example.com/knoggin-fork"
+      KNOGGIN_LIMITS__UPLOAD_BYTES_PER_HOUR = "1073741824"
+      KNOGGIN_STORAGE__BUCKET               = aws_s3_bucket.snapshots.bucket
+      KNOGGIN_AUTH__ISSUER                  = "https://auth.example.com/tenant"
+    }
+    error_message = "Each router_env setting reaches the router beside the module's own."
+  }
+  assert {
+    condition = (
+      length(jsondecode(aws_ecs_task_definition.router.container_definitions)[0].environment) ==
+      length(distinct([for e in jsondecode(aws_ecs_task_definition.router.container_definitions)[0].environment : e.name]))
+    )
+    error_message = "No setting reaches the router twice."
+  }
+  assert {
+    condition     = !anytrue([for e in jsondecode(aws_ecs_task_definition.lifecycle.container_definitions)[0].environment : e.name == "KNOGGIN_SOURCE_URL"])
+    error_message = "router_env is the router's only."
+  }
+}
+
+run "router_env_is_empty_by_default" {
+  assert {
+    condition = length([
+      for e in jsondecode(aws_ecs_task_definition.router.container_definitions)[0].environment : e.name
+      if contains(["KNOGGIN_SOURCE_URL", "KNOGGIN_LIMITS__UPLOAD_BYTES_PER_HOUR"], e.name)
+    ]) == 0
+    error_message = "Without router_env the router gets only the module's settings."
+  }
+}
+
+run "router_env_refuses_a_name_outside_knoggin" {
+  command = plan
+  variables {
+    router_env = { PATH = "/tmp" }
+  }
+  expect_failures = [var.router_env]
+}
+
+run "router_env_refuses_a_lower_case_name" {
+  command = plan
+  variables {
+    router_env = { KNOGGIN_source_url = "https://example.com" }
+  }
+  expect_failures = [var.router_env]
+}
+
+run "router_env_refuses_a_bare_prefix" {
+  command = plan
+  variables {
+    router_env = { KNOGGIN_ = "x" }
+  }
+  expect_failures = [var.router_env]
+}
+
+run "router_env_refuses_a_setting_the_module_sets" {
+  command = plan
+  variables {
+    router_env = { KNOGGIN_STORAGE__BUCKET = "another-bucket" }
+  }
+  expect_failures = [aws_ecs_task_definition.router]
+}
+
+run "router_env_refuses_a_secret_the_module_sets" {
+  command = plan
+  variables {
+    router_env = { KNOGGIN_INTERNAL__SECRET = "plain" }
+  }
+  expect_failures = [aws_ecs_task_definition.router]
+}
+
+run "router_env_refuses_the_workos_key_name_when_it_is_on" {
+  command = plan
+  variables {
+    workos_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:111122223333:secret:workos"
+    router_env                = { KNOGGIN_AUTH__WORKOS_API_KEY = "plain" }
+  }
+  expect_failures = [aws_ecs_task_definition.router]
+}

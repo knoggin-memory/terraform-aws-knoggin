@@ -34,6 +34,7 @@ module "knoggin" {
   max_containers             = var.max_containers
   container_memory_mib       = var.container_memory_mib
   undelete_days              = var.undelete_days
+  router_env                 = var.router_env
 }
 
 variable "name" {
@@ -123,6 +124,11 @@ variable "container_memory_mib" {
 variable "undelete_days" {
   type    = number
   default = 0
+}
+
+variable "router_env" {
+  type    = map(string)
+  default = {}
 }
 
 output "load_balancer_dns_name" {

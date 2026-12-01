@@ -6,7 +6,7 @@ locals {
   router_url = "https://router.${var.name}.internal:8443"
 
   # The router's config, as the environment variables the config loader reads. Lists are
-  # comma-separated.
+  # comma-separated. var.router_env adds the settings the module has no variable for.
   router_env = {
     AWS_REGION                                  = var.region
     KNOGGIN_SERVER__PUBLIC_URL                  = var.public_url
@@ -69,7 +69,7 @@ resource "aws_ecs_task_definition" "router" {
       { containerPort = 8080, protocol = "tcp" },
       { containerPort = 8443, protocol = "tcp" },
     ]
-    environment = [for k, v in local.router_env : { name = k, value = v }]
+    environment = [for k, v in merge(var.router_env, local.router_env) : { name = k, value = v }]
     secrets     = [for k, v in local.router_secrets : { name = k, valueFrom = v }]
     stopTimeout = 120
     logConfiguration = {
@@ -91,6 +91,10 @@ resource "aws_ecs_task_definition" "router" {
       # The router's own start-up rule: exactly one of an allow-list and open sign-up.
       condition     = (length(var.allowed_emails) + length(var.allowed_email_domains) > 0) != var.open_sign_up
       error_message = "Set allowed_emails or allowed_email_domains, or open_sign_up = true, but not both: the router refuses to start with neither, or with both."
+    }
+    precondition {
+      condition     = length(setintersection(keys(var.router_env), concat(keys(local.router_env), keys(local.router_secrets)))) == 0
+      error_message = "router_env may not set ${join(", ", sort(setintersection(keys(var.router_env), concat(keys(local.router_env), keys(local.router_secrets)))))}: the module sets it from its own variables."
     }
     precondition {
       condition     = !local.ec2 || local.containers_per_host > 0

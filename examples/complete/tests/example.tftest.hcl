@@ -81,6 +81,7 @@ run "the_example_plans_on_fargate" {
     max_containers       = 50
     container_memory_mib = 2048
     undelete_days        = 3
+    router_env           = { KNOGGIN_SOURCE_URL = "https://github.com/you/knoggin" }
   }
   assert {
     condition     = output.cluster_name == "knoggin"

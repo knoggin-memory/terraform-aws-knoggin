@@ -244,6 +244,18 @@ variable "dns_allow" {
   default     = []
 }
 
+variable "router_env" {
+  description = "More router settings, as KNOGGIN_* environment variables, for settings the module has no variable for (such as KNOGGIN_SOURCE_URL). A name the module sets itself is refused. The values sit in the task definition and the state in plain text: never put a secret here."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for k in keys(var.router_env) : can(regex("^KNOGGIN_[0-9A-Z_]+$", k))])
+    error_message = "router_env: every name must be KNOGGIN_ followed by capital letters, digits and underscores."
+  }
+}
+
 variable "containers_per_host" {
   description = "User containers that fit on one host. Needed only when instance_type is not in the module's table. ec2 only."
   type        = number
